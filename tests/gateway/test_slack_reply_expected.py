@@ -51,4 +51,8 @@ async def test_admitted_message_carries_whether_it_was_addressed(adapter, extra,
             patch.object(adapter, "_has_active_session_for_thread", return_value=False):
         await adapter._handle_slack_message(event)
     adapter.handle_message.assert_awaited_once()
-    assert adapter.handle_message.await_args.args[0].reply_expected is expected
+    message_event = adapter.handle_message.await_args.args[0]
+    assert message_event.reply_expected is expected
+    marker = adapter._workspace_message_marker("", event["ts"])
+    should_react = expected is not False and not event.get("_hermes_force_process")
+    assert (marker in adapter._reacting_message_ids) is should_react

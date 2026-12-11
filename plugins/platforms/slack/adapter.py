@@ -4753,18 +4753,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Thread-root media is delivered ahead of the trigger message's own files.
         media_urls, media_types, media_text_inlined, text = await self._collect_inbound_media(
             event, channel_id, team_id, text, thread_root_media_urls, thread_root_media_types)
+        reply_expected = self._slack_reply_expected(
+            routing_text, bot_uid, channel_id=channel_id, opens_own_session=thread_ts == ts,
+            channel_thread_followup=is_thread_reply and not is_dm,
+            addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process)
         msg_event = await self._build_message_event(
             event, text=text, original_text=original_text, command_probe_text=command_probe_text,
             is_command_text=is_command_text, channel_id=channel_id, team_id=team_id, ts=ts,
             user_id=user_id, thread_ts=thread_ts, is_dm=is_dm, media_urls=media_urls,
             media_types=media_types, media_text_inlined=media_text_inlined, channel_context=channel_context,
-            reply_expected=self._slack_reply_expected(
-                routing_text, bot_uid, channel_id=channel_id, opens_own_session=thread_ts == ts,
-                channel_thread_followup=is_thread_reply and not is_dm,
-                addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process))
-        # React only when directly addressed; MPIMs are shared, so they need a
-        # mention like any channel.
-        if (is_one_to_one_dm or is_mentioned) and self._reactions_enabled():
+            reply_expected=reply_expected)
+        # Use the same admission decision for visible progress. Synthetic reaction events do not
+        # have a user-authored Slack message to annotate and must not create reaction loops.
+        if not force_process and reply_expected is not False and self._reactions_enabled():
             self._track_reacting_message(team_id, ts)
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.
