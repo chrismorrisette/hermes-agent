@@ -2647,6 +2647,23 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
         heartbeat_thread.join(timeout=1.0)
 
 
+def _start_cron_slack_progress(job: dict, adapters, loop):
+    """Start the opt-in, delayed Slack cron status without affecting execution."""
+    from cron.slack_progress import start_cron_slack_progress
+
+    enabled = False
+    delay_seconds = 3.0
+    try:
+        cron_cfg = (load_config() or {}).get("cron") or {}
+        enabled = bool(cron_cfg.get("slack_progress", False))
+        delay_seconds = float(cron_cfg.get("slack_progress_delay_seconds", 3.0))
+    except (TypeError, ValueError):
+        logger.warning("Invalid cron Slack progress configuration; using a 3-second delay")
+    return start_cron_slack_progress(
+        job, adapters=adapters, loop=loop, enabled=enabled,
+        delay_seconds=delay_seconds)
+
+
 def run_one_job(
     job: dict, *, adapters=None, loop=None, verbose: bool = False,
     extra_prompt: Optional[str] = None, cancel_event: Optional[_CancelEventLike] = None,
@@ -2666,6 +2683,7 @@ def run_one_job(
 
     execution_id = str(job["execution_id"])
     note_cron_execution(job)
+    slack_progress = _start_cron_slack_progress(job, adapters, loop)
     external_owner = os.environ.get("_HERMES_CRON_EXTERNAL_WORKER") == execution_id
     if not external_owner:
         try:
@@ -2681,6 +2699,7 @@ def run_one_job(
                 from cron.scheduler_worker_failure import record_unknown_worker_outcome
 
                 if record_unknown_worker_outcome(job, error=str(handoff_error), adapters=adapters, loop=loop):
+                    slack_progress.finish_from_execution()
                     return True
             logger.error("Job '%s': %s", job["id"], error)
             claim = job.get("fire_claim")
@@ -2710,11 +2729,13 @@ def run_one_job(
                 finish_execution(
                     execution_id, success=False, error=error,
                     delivery_outcome=delivery_outcome)
+            slack_progress.finish_from_execution()
             return True
         if handed_off:
             from cron.scheduler_worker_failure import record_unknown_worker_outcome
 
             record_unknown_worker_outcome(job, adapters=adapters, loop=loop)
+            slack_progress.finish_from_execution()
             return True
     if extra_prompt is None:
         # Gateway-forwarded manual run stamps its prompt on the job via trigger_job; the fire that
@@ -2744,6 +2765,7 @@ def run_one_job(
                     transport_cancel=cancel_event,
                     execution_token=execution_token))
     finally:
+        slack_progress.finish_from_execution()
         with _running_lock:
             executions = _running_fire_owners.get(_fire_key)
             if executions is not None:
